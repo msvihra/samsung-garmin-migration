@@ -18,6 +18,7 @@ from datetime import UTC, date, datetime, timedelta
 import io
 from itertools import islice
 import json
+import re
 
 from .batch import canonical, digest
 from .inventory import key, merge
@@ -42,11 +43,15 @@ USED = {"day_time", "source_type", "count", "distance", "floor_count", "rest_cal
         "active_calorie"}
 
 
-def read(path):
-    """Return the table title and its rows keyed by short column name."""
+def encoding_of(path):
     with path.open("rb") as stream:
         bom = stream.read(2)
-    encoding = "utf-16" if bom in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    return "utf-16" if bom in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+
+
+def read(path):
+    """Return the table title and its rows keyed by short column name."""
+    encoding = encoding_of(path)
     with path.open(encoding=encoding, newline="") as stream:
         title = stream.readline().split(",", 1)[0].strip().strip('"')
         if title not in TABLES:
@@ -106,8 +111,10 @@ def values_of(title, row):
         return {"steps": number(row["count"]), "distance": number(row["distance"])}
     if title == FLOORS:
         return {"floors": number(row["floor_count"])}
-    return {"calories": number(row["rest_calorie"]) + number(row["active_calorie"]),
-            "active": number(row["active_calorie"])}
+    rest, active = number(row["rest_calorie"]), number(row["active_calorie"])
+    if rest < 0 or active < 0:
+        raise ValueError
+    return {"calories": rest + active, "active": active}
 
 
 def collect(paths, cutoff):
@@ -208,10 +215,12 @@ def compare(days, data, raw):
     if lines[0] != "Activities" or lines[-1] != "":
         return ["layout"]
     rows = list(csv.reader(lines[1:-1]))
-    if rows[0] != HEADER or len(rows) - 1 != len(days):
+    if not rows or rows[0] != HEADER or len(rows) - 1 != len(days):
         return ["layout"]
     problems = []
-    for cells in rows[1:]:
+    for expected, cells in zip(sorted(days), rows[1:], strict=True):
+        if len(cells) != len(HEADER) or cells[0] != expected.isoformat():
+            return ["layout"]
         entry = dict(zip(HEADER, cells))
         day = date.fromisoformat(entry["Date"])
         source = raw.get(day, {})
@@ -220,7 +229,7 @@ def compare(days, data, raw):
                   ("Activity Calories", "active", 1, 0.5))
         for column, name, scale, tolerance in checks:
             want = source.get(name, 0 if name == "floors" else None)
-            if want is None or abs(float(entry[column]) * scale - want) > tolerance:
+            if want is None or abs(number(entry[column]) * scale - want) > tolerance + 1e-8:
                 problems.append(column)
         if any(entry[column] != "0" for column in HEADER[5:9]):
             problems.append("minutes")
@@ -233,15 +242,20 @@ def recompute(paths, cutoff):
     for path in paths:
         if path.suffix.lower() != ".csv":
             continue
-        with path.open(encoding="utf-8-sig", errors="strict", newline="") as stream:
+        with path.open(encoding=encoding_of(path), errors="strict", newline="") as stream:
             title = stream.readline().split(",", 1)[0].strip().strip('"')
             if title not in TABLES:
                 continue
-            for row in csv.DictReader(stream):
+            reader = csv.reader(stream, strict=True)
+            names = next((fields for fields in islice(reader, 11)
+                          if any(key(field) == "day_time" for field in fields)), None)
+            if not names:
+                continue
+            for values in reader:
                 short = {}
-                for name, value in row.items():
+                for name, value in zip(names, values):
                     if name is not None and value not in (None, ""):
-                        short.setdefault(name.rsplit(".", 1)[-1], value)
+                        short.setdefault(key(name), value.strip())
                 if title == STEPS and short.get("source_type") != MERGED:
                     continue
                 try:
@@ -269,15 +283,60 @@ def recompute(paths, cutoff):
 def test_days(days, count):
     """The oldest consecutive days with every metric, after each table's first day."""
     full = sorted(d for d, v in days.items() if {"steps", "distance", "floors", "calories"} <= set(v))
+    if not full:
+        return {}
     firsts = {min(d for d, v in days.items() if m in v) for m in ("steps", "floors", "calories")}
     for start in full:
         run = [start + timedelta(days=i) for i in range(count)]
         if all(d in days and d in full and d not in firsts for d in run):
             return {d: days[d] for d in run}
-    raise ValueError("no run of complete days")
+    return {}
 
 
-def stage(paths, cutoff, output, test=0, per_file=DAYS_PER_FILE):
+def verified_rows(root, folder="ready-to-import"):
+    """Read only the exact, ordered v1 CSV set recorded during preparation."""
+    directory = root / folder
+    raw = (root / "manifest.json").read_bytes()
+    entries = json.loads(raw)["files"]
+    if (not isinstance(entries, list) or not entries
+            or raw != canonical(dict(version=1, kind="daily", files=entries))):
+        raise ValueError
+    expected = {f"daily-{i:03d}.csv" for i in range(1, len(entries) + 1)}
+    if len(entries) == 1 and entries[0]["file"] == "daily-test.csv":
+        expected = {"daily-test.csv"}
+    actual = {p.name for p in directory.iterdir() if p.name != ".DS_Store"}
+    if actual != expected:
+        raise ValueError
+    result = {}
+    previous = ""
+    for entry in entries:
+        name, count = entry["file"], entry["days"]
+        if (set(entry) != {"file", "days", "sha256"} or name not in expected
+                or type(count) is not int or count < 1):
+            raise ValueError
+        expected.remove(name)
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError
+        data = path.read_bytes()
+        if digest(data) != entry["sha256"]:
+            raise ValueError
+        rows = list(csv.reader(io.StringIO(data.decode("utf-8")), strict=True))
+        if len(rows) != count + 2 or rows[:2] != [["Activities"], HEADER]:
+            raise ValueError
+        for row in rows[2:]:
+            if (len(row) != len(HEADER) or row[0] <= previous
+                    or date.fromisoformat(row[0]).isoformat() != row[0]
+                    or not re.fullmatch(r"[0-9]+[.][0-9]{2}", row[3])
+                    or not all(re.fullmatch(r"[0-9]+", row[i]) for i in (1, 2, 4, 9))
+                    or row[5:9] != ["0"] * 4 or int(row[9]) > int(row[1])):
+                raise ValueError
+            previous = row[0]
+            result[previous] = dict(zip(HEADER, row))
+    return result
+
+
+def stage(paths, cutoff, output, test=0, per_file=DAYS_PER_FILE, *, local=False):
     days, report, held = collect(paths, cutoff)
     chosen = test_days(days, test) if test else complete(days, report)
     raw = recompute(paths, cutoff)
@@ -288,11 +347,10 @@ def stage(paths, cutoff, output, test=0, per_file=DAYS_PER_FILE):
     for number_, first in enumerate(range(0, len(ordered), per_file), 1):
         part = {d: chosen[d] for d in ordered[first:first + per_file]}
         data = encode(part)
-        for problem in compare(part, data, raw):
-            problems[problem] += 1
-        name = "daily-test.csv" if test else f"daily-{number_:03d}.csv"
+        name = "daily-test.csv" if test and len(ordered) <= per_file else f"daily-{number_:03d}.csv"
         with (pending / name).open("xb") as stream:
             stream.write(data)
+        problems.update(compare(part, (pending / name).read_bytes(), raw))
         entries.append(dict(file=name, days=len(part), sha256=digest(data)))
     report = dict(report)
     report.update(held=held, exported_days=len(chosen), files=len(entries),
@@ -302,9 +360,14 @@ def stage(paths, cutoff, output, test=0, per_file=DAYS_PER_FILE):
         stream.write(canonical(report))
     with (output / "manifest.json").open("xb") as stream:
         stream.write(canonical(dict(version=1, kind="daily", files=entries)))
+    if not entries:
+        pending.rmdir()
+        return True
     if problems:
         return True
+    verified_rows(output, ".preparing")
     pending.rename(output / "ready-to-import")
-    print(json.dumps({"days": len(chosen), "files": len(entries), "held": sum(held.values()),
-                      "comparison problems": 0}))
+    if local:
+        print(json.dumps({"days": len(chosen), "files": len(entries),
+                          "held": sum(held.values()), "comparison problems": 0}))
     return bool(+held)

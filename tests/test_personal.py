@@ -197,6 +197,25 @@ class GarminWorkoutTests(unittest.TestCase):
         self.assertEqual(len(gone), 1)
         self.assertRegex(gone[0], r"^Missing 0[0-9]{2}/00[1-3]: Garmin activity within a minute no$")
 
+    def test_utc_shift_does_not_depend_on_local_dst(self):
+        import os
+        import time
+        try:
+            with patch.dict(os.environ, TZ="America/New_York"):
+                time.tzset()
+                before = personal.utc_seconds("2025-11-02 01:59:59")
+                after = personal.utc_seconds("2025-11-02 02:00:00")
+                self.assertEqual(after - before, 1)
+                self.assertEqual(personal.utc_seconds("1970-01-01 00:00:00"), 0)
+        finally:
+            time.tzset()
+
+    def test_every_export_sport_has_a_type_key(self):
+        from garmin_migration import fit
+        self.assertEqual(set(personal.GARMIN_TYPES), set(fit.SPORTS.values()))
+        self.assertEqual(personal.GARMIN_TYPES[fit.SPORTS["cardio"]], "indoor_cardio")
+        self.assertEqual(personal.GARMIN_TYPES[fit.SPORTS["track running"]], "track_running")
+
     def test_shifted_start(self):
         # Garmin moved one real hike by 57 s. A single same-sport activity within a
         # minute counts as matched, and its other fields are still compared.

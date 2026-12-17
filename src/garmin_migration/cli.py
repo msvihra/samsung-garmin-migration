@@ -72,6 +72,9 @@ def arguments(argv):
     uses_batch = (args.simulate_upload or args.check_garmin or args.verify_import
                   or args.check_garmin_weight or args.check_garmin_workouts
                   or args.check_garmin_daily)
+    if args.agent_safe and (args.probe_garmin or args.check_garmin_weight
+                            or args.check_garmin_workouts or args.check_garmin_daily):
+        raise ValueError
     if args.probe_garmin:
         if args.output or args.batch or args.input:
             raise ValueError
@@ -87,7 +90,7 @@ def arguments(argv):
         raise ValueError
     if (args.test_days or args.days_per_file) and not args.prepare_daily:
         raise ValueError
-    if args.local_report and not (args.dry_run or args.check_garmin):
+    if args.local_report and not (args.dry_run or args.check_garmin or args.prepare_daily):
         raise ValueError
     if args.layout_report and (not args.dry_run or args.cutoff or args.assume_timezone):
         raise ValueError
@@ -126,7 +129,12 @@ def worker():
         os.umask(0o077)
         if options.get("verify"):
             from .manual import READY, verify
-            verify(root, root / READY)
+            manifest = json.loads((root / "manifest.json").read_bytes())
+            if manifest.get("kind") == "daily":
+                from .daily import verified_rows
+                verified_rows(root)
+            else:
+                verify(root, root / READY)
             return 0
         if options.get("simulate"):
             from .transfer import MockTransport, rehearse
@@ -144,7 +152,7 @@ def worker():
             if privacy.checked_files(output, device):
                 return 3
             return int(stage(paths, cutoff, output, options.get("test_days") or 0,
-                             options.get("days_per_file") or 100))
+                             options.get("days_per_file") or 100, local=options["local"]))
         if options.get("weight"):
             from .weight import stage
             output = Path(options["output"])
@@ -236,7 +244,7 @@ def run(args):
         return 4
     if process.stderr or process.returncode not in {0, 1, 3, 4, 5}:
         return 4
-    if ((args.local_report or args.layout_report or args.prepare_daily)
+    if ((args.local_report or args.layout_report)
             and process.returncode in (0, 1)):
         print(process.stdout.decode("utf-8"))
     return process.returncode

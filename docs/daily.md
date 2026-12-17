@@ -29,7 +29,7 @@ as midnight. Days on or after the cutoff are left out.
 - If one table has two different rows for a day, that value is held. Identical
   repeated rows count once.
 - Values outside plausible daily ranges are held. Steps 0–200,000, distance up
-  to 500 km, floors up to 2,000, calories 500–15,000.
+  to 500 km, floors up to 2,000, calories 500–15,000. Resting and active calories must each be nonnegative.
 
 `report.json` counts the days per metric, the days left out and the values
 held. After writing, each file is read back and compared with an independent
@@ -65,6 +65,21 @@ first day of each table, which may be partial. The test uses real days because
 they are correct even if they cannot be removed. Without `--test-days`, every
 day before the cutoff is written.
 
+Preparation returns a status only unless you specify `--local-report` in a
+private terminal. A run with no eligible days returns REVIEW without a
+ready folder. Keep the report and use a new output name after resolving it.
+
+Verify the batch before each import. Use the same batch name as above.
+
+```sh
+.venv/bin/python -B -m garmin_migration --verify-import \
+  --batch ~/GarminMigration/batch-daily-test --confirm-private-storage
+```
+
+Require OK. Verification checks the exact CSV set, SHA-256 digests, row counts,
+layout and chronological dates. Keep the manifest private and unchanged.
+Checksums cannot authenticate a manifest changed along with its files.
+
 ## Import
 
 1. In Garmin Connect Web, choose **Import Data** and select the CSV file.
@@ -87,9 +102,12 @@ corrected by importing a fixed file.
   --batch ~/GarminMigration/batch-daily-test --confirm-private-storage
 ```
 
-An offline worker reads the days from the batch. A second worker, without
-access to files, downloads Garmin's daily summary for those days. A third,
-without network, compares steps, distance, floors and both calorie values. The
+An offline worker verifies the CSVs before the key prompt. One isolated
+worker exchanges the key for a token. Download workers receive the token and
+up to five dates each, with a separate timeout per group. No source files
+are available to them. Credentials travel through private pipes in memory.
+A failed or incomplete download stops the check. The offline comparison
+rechecks the batch and compares steps, distance, floors and both calorie values. The
 check prints counts only. A difference shows its largest gap and the
 Garmin-to-file ratio, so a miles mix-up appears as 1.61. It also lists which
 Garmin fields came back and whether they hold numbers, never the values.
