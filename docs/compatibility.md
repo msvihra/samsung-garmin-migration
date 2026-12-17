@@ -10,7 +10,14 @@ The CLI creates no browser session. Its 100-file groups use the low end of
 [Garmin's guidance for account transfers](https://support.garmin.com/zh-HK/?faq=mZi3iyunkt3VSzheytHbz7).
 A pilot of up to three files checks compatibility with converted Samsung data before bulk import.
 
-## Decisions by format
+## Current workflow
+
+The owner imported and checked activity and weight FIT files manually.
+[Daily CSV](daily.md) is experimental. Its values still need confirmation
+after processing. The tool has no live upload command. The rest of this
+page records the original research and the decisions it informed.
+
+## Initial decisions by format
 
 | Payload | Evidence | Next decision |
 | --- | --- | --- |
@@ -18,9 +25,9 @@ A pilot of up to three files checks compatibility with converted Samsung data be
 | Daily CSV | [Fitbit import guidance](https://support.garmin.com/en-IE/?faq=HfJ4xPchdD3cmZ2qtDpOR8) specifies a standalone `Activities` line and daily totals covering steps, distance, floors, calories and activity minutes. | Hold generation until column order, required fields, date format, units and minute semantics are verified. Never add workout totals twice. |
 | Body CSV | The [same guidance](https://support.garmin.com/en-IE/?faq=HfJ4xPchdD3cmZ2qtDpOR8) specifies a standalone `Body` line and lists weight, BMI and body fat percentage. | Hold generation until field order, date format, units, decimal precision and missing-value handling are verified independently. |
 
-Garmin describes Fitbit browser imports. Samsung-derived CSV compatibility remains unverified here. Weight uses FIT weight files instead. See [weight](weight.md#file-format). Re-importing with changed units can overwrite earlier values. Require create-only behavior and a way to confirm results for each format. Do not use manual CSV import.
+Garmin describes Fitbit browser imports. Samsung-derived CSV compatibility remains unverified here. Weight uses FIT weight files instead. See [weight](weight.md#file-format). Re-importing with changed units can overwrite earlier values. Require create-only behavior and a way to confirm results for each format. The original review deferred CSV import pending a separate pilot.
 
-## Phase 3 tooling
+## Initial tooling review
 
 - [Garmin FIT Python SDK](https://github.com/garmin/fit-python-sdk) provides an encoder, decoder and integrity checks. [Package metadata](https://raw.githubusercontent.com/garmin/fit-python-sdk/main/pyproject.toml) for 21.223.0 declares no runtime dependencies on Python 3.15. Review the [FIT license](https://github.com/garmin/fit-python-sdk/blob/main/LICENSE.txt) before adoption. Section 1 describes internal business use, leaving personal use unresolved here.
 - [fit-tool](https://pypi.org/project/fit-tool/) offers reading, writing and validation. Its maintainers report BSD-3-Clause licensing and no third-party runtime dependencies. The package name now belongs to a community fork. Verify provenance and bundled profile terms before selecting it.
@@ -40,7 +47,7 @@ describe duplicate responses and separate upload consent. Its
 reports possible onward sharing with linked services. Do not grant consent
 automatically. Verify eligibility, destination restrictions, linked-service
 behavior and reconciliation independently before any live pilot.
-No third-party uploader was installed. Both CSV decisions above remain unchanged.
+No third-party uploader was installed. The current daily pilot is described in the [daily guide](daily.md).
 
 [fitdecode 0.11.0](https://pypi.org/project/fitdecode/0.11.0/) is MIT-licensed
 with no required runtime dependencies. The release wheel has no attestation.
@@ -60,4 +67,4 @@ The downloader uses a fixed HTTPS hostname with certificate verification,
 no redirects and no proxy discovery. The sandbox restricts outbound TCP to
 port 443. Host selection is enforced by the application. Synthetic tests
 cover response handling and the offline comparison. A credential-free TLS
-handshake succeeded. Account access, completeness and uploads remain unverified.
+handshake succeeded. See the [current results](../README.md#what-it-migrates) for manual imports and read-back checks.

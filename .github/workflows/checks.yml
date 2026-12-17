@@ -1,0 +1,30 @@
+name: Synthetic checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Check tracked files and prepare Homebrew Python
+        run: |
+          /opt/homebrew/bin/python3 -IB scripts/check_public_files.py
+          /opt/homebrew/bin/python3 -m venv --without-pip .venv
+          site_dir="$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+          printf '%s\n' "$PWD/src" > "$site_dir/garmin_migration.pth"
+      - name: Check macOS sandbox isolation
+        run: .venv/bin/python -B -m garmin_migration --check-isolation
+      - name: Run synthetic tests
+        run: .venv/bin/python -B -m unittest discover -s tests -v
+      - name: Verify synthetic FIT files with the pinned decoder
+        run: .venv/bin/python -B tests/verify_fit.py

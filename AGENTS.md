@@ -39,11 +39,11 @@ The original Samsung Health export must stay on the user's Mac. The only permitt
 ## First milestone — inventory and dry run
 
 - [x] Create an isolated Python environment and a minimal CLI. Document setup for macOS in README.md.
-- [ ] Detect the main exercise CSV, linked sensor and route JSON files, daily summaries and body measurements. Identify columns by header. Account for metadata rows, encoding, changing file names and auxiliary exercise tables.
-- [ ] Implement a read-only dry run. Show counts by category and sport, missing fields, unmatched sensor files, duplicates, overlaps and unsupported types only in a local user session. In agent mode, return fixed status codes only. Write no output files in this mode.
-- [ ] Identify the first day of Garmin use with the user. Do not guess it from the project date. Use an exclusive local cutoff date. Only include earlier records in the first batch. Flag workouts spanning the cutoff for review.
-- [ ] Respect source offsets and time zones. Apply a fallback zone (`--assume-timezone`) only when the user supplies one. Flag ambiguous timestamps and test daylight-saving changes, midnight boundaries and travel.
-- [ ] Prefer stable source IDs for deduplication. Use sport, start time and duration to flag possible duplicates when IDs are missing. Never silently discard distinct sessions. Without existing Garmin records, report cross-account duplicates as unchecked.
+- [x] Detect the main exercise CSV, linked sensor and route JSON files, daily summaries and body measurements. Identify columns by header. Account for metadata rows, encoding, changing file names and auxiliary exercise tables.
+- [x] Implement a read-only dry run. Show counts by category and sport, missing fields, unmatched sensor files, duplicates, overlaps and unsupported types only in a local user session. In agent mode, return fixed status codes only. Write no output files in this mode.
+- [x] Identify the first day of Garmin use with the user. Do not guess it from the project date. Use an exclusive local cutoff date. Only include earlier records in the first batch. Flag workouts spanning the cutoff for review.
+- [x] Respect source offsets and time zones. Apply a fallback zone (`--assume-timezone`) only when the user supplies one. Flag ambiguous timestamps and test daylight-saving changes, midnight boundaries and travel.
+- [x] Prefer stable source IDs for deduplication. Use sport, start time and duration to flag possible duplicates when IDs are missing. Never silently discard distinct sessions. Without existing Garmin records, report cross-account duplicates as unchecked.
 
 CLI contract for the first milestone after local storage verification (see README.md)
 
@@ -51,7 +51,7 @@ CLI contract for the first milestone after local storage verification (see READM
 python3 -m garmin_migration --input "$SAMSUNG_EXPORT" --dry-run --agent-safe --confirm-private-storage
 ```
 
-The inventory must work before a cutoff is known. Require an explicit cutoff and separate output path for conversion. Make agent-safe output the default. Keep the upload command independent of the export path.
+The inventory must work before a cutoff is known. Require an explicit cutoff and separate output path for conversion. Make agent-safe output the default. Keep mock transfer and read-back checks independent of the export path.
 
 There is no upload command. The user imports the prepared folders in Garmin Connect Web.
 
@@ -69,14 +69,18 @@ Treat Fitbit-style CSV conversion as an unofficial compatibility workaround. Con
 
 ## Validation and release
 
-- [ ] Test malformed rows, absent GPS or heart rate, sparse sensor samples, duplicate IDs, unknown sport codes, units, time zones and cutoff boundaries using synthetic data.
-- [ ] Decode every generated FIT file and verify its integrity, sport, timestamps and totals against the source. Validate CSV headers, date formats, units and numeric precision.
-- [ ] Make reruns idempotent. Use a private local manifest and stable identifiers. Keep conversion status separate from confirmed Garmin import status. Never overwrite an existing batch silently.
+Checked items describe implemented checks or documented rehearsals. Repeat
+the [synthetic checks](CONTRIBUTING.md) for each release. The account owner
+reviews each live pilot separately.
+
+- [x] Test malformed rows, absent GPS or heart rate, sparse sensor samples, duplicate IDs, unknown sport codes, units, time zones and cutoff boundaries using synthetic data.
+- [x] Decode every generated FIT file and verify its integrity, sport, timestamps and totals against the source. Validate CSV headers, date formats, units and numeric precision.
+- [x] Make reruns idempotent. Use a private local manifest and stable identifiers. Keep conversion status separate from confirmed Garmin import status. Never overwrite an existing batch silently.
 - [ ] Reconcile input totals by category with exported, skipped, pending-review and failed records. Keep a redacted local report with reasons for exclusions.
-- [ ] Use synthetic canary values to test that agent output, exceptions and logs disclose no data. Verify denied network access for offline processing and denied source access for the uploader.
-- [ ] Test uploads with synthetic files and a mock transport. Reject off-list redirects, unexpected recipients, changed checksums and unverified formats. Cover duplicates, expired authentication, timeouts and safe resumption.
+- [x] Use synthetic canary values to test that agent output, exceptions and logs disclose no data. Verify denied network access for offline processing and denied source access for the uploader.
+- [x] Test uploads with synthetic files and a mock transport. Reject off-list redirects, unexpected recipients, changed checksums and unverified formats. Cover duplicates, expired authentication, timeouts and safe resumption.
 - [ ] Stage a small pilot with one GPS workout and one indoor workout if available. Test daily and weight records separately only if direct transfer is verified. The user checks the manual FIT pilot in Garmin Connect before proceeding to other batches.
-- [ ] Document local execution, isolation checks, scripted transfer, verification, duplicate handling and recovery. Preserve the original export and a private record of each batch.
+- [x] Document local execution, isolation checks, mock transfer, verification, duplicate handling and recovery. Preserve the original export and a private record of each batch.
 
 ## References
 

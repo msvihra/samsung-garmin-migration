@@ -51,6 +51,9 @@ dependencies outside the Python standard library.
 | [Garmin compatibility](docs/compatibility.md) | Why uploads are manual |
 | [AGENTS.md](AGENTS.md), [phases](docs/phases.md) | Privacy rules and instructions for agents |
 
+For development, see [Contributing](CONTRIBUTING.md), the
+[security policy](SECURITY.md) and the [changelog](CHANGELOG.md).
+
 ## Before you start
 
 Follow [data location and handling](docs/data-handling.md) to create the private
