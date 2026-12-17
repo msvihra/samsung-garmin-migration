@@ -336,13 +336,24 @@ def weight_worker(network):
         return 5
 
 
-# FIT sport and sub-sport -> Garmin activity type, as seen in the acceptance test.
+# First eleven observed on import. The remaining type keys are expected
+# mappings. Report a different key for review rather than silently accepting it.
 GARMIN_TYPES = {
     (1, 0): "running", (1, 1): "treadmill_running", (11, 0): "walking", (17, 0): "hiking",
     (2, 0): "cycling", (2, 8): "mountain_biking", (2, 6): "indoor_cycling",
     (4, 14): "indoor_rowing", (5, 0): "swimming", (10, 20): "strength_training",
     (0, 0): "other",
+    (1, 4): "track_running", (10, 26): "indoor_cardio", (4, 15): "elliptical",
+    (10, 19): "flexibility_training", (10, 43): "yoga", (4, 44): "pilates",
+    (12, 0): "cross_country_skiing", (13, 0): "resort_skiing",
+    (14, 0): "resort_snowboarding", (33, 0): "skating", (30, 0): "inline_skating",
+    (41, 0): "kayaking", (8, 0): "tennis",
 }
+
+
+def utc_seconds(text):
+    """Garmin's startTimeGMT and FIT start strings are UTC even without a suffix."""
+    return datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC).timestamp()
 
 
 def fetch_activities(key):
@@ -398,7 +409,7 @@ def compare_activities(root, garmin):
         sessions.append((entry["file"], start, session))
         if any(number == 20 and 3 in values for number, values in messages):
             heart.add(entry["file"])
-    stamps = {datetime.strptime(s, "%Y-%m-%d %H:%M:%S").timestamp(): s for s in stored
+    stamps = {utc_seconds(s): s for s in stored
               if s not in starts}
     missing = []
     counts["matched with shifted start"] = 0
@@ -408,7 +419,7 @@ def compare_activities(root, garmin):
         if start not in stored:
             # Garmin moved one hike's start by 57 s and kept its durations. Accept
             # a single unmatched activity of the same sport within a minute.
-            moment = datetime.strptime(start, "%Y-%m-%d %H:%M:%S").timestamp()
+            moment = utc_seconds(start)
             kind = GARMIN_TYPES.get((session[5], session[6]))
             near = [t for t in stamps if abs(t - moment) <= 60
                     and stored[stamps[t]][0]["type"] == kind]
@@ -420,7 +431,7 @@ def compare_activities(root, garmin):
                 starts[shifted] = name
         if start not in stored:
             counts["missing in Garmin"] += 1
-            moment = datetime.strptime(start, "%Y-%m-%d %H:%M:%S").timestamp()
+            moment = utc_seconds(start)
             near = [t for t in stamps if abs(t - moment) <= 60]
             line = f"Missing {label}: Garmin activity within a minute {'yes' if near else 'no'}"
             if near:
@@ -440,7 +451,11 @@ def compare_activities(root, garmin):
             "calories": session.get(11), "mean": session.get(16), "top": session.get(17),
         }
         kind = GARMIN_TYPES.get((session[5], session[6]))
-        fields["sport"]["same" if kind == item["type"] else "differs"] += 1
+        if kind == item["type"]:
+            fields["sport"]["same"] += 1
+        else:
+            fields["sport"]["differs"] += 1
+            missing.append(f"Check {label}: sport differs")
         # Seconds, metres, kcal and bpm. Garmin rounds time and distance slightly.
         for field, tolerance in (("timer", 1), ("elapsed", 1), ("distance", 1),
                                  ("calories", 1), ("mean", 1), ("top", 1)):
@@ -495,7 +510,7 @@ def dispatch(mode):
         return probe()
     if mode in ("activities", "activity-compare"):
         return activity_worker(mode == "activities")
-    if mode in ("daily", "daily-days", "daily-compare"):
+    if mode in ("daily-auth", "daily", "daily-days", "daily-compare"):
         return daily_worker(mode)
     if mode in ("weights", "weight-compare"):
         return weight_worker(mode == "weights")
@@ -600,12 +615,14 @@ DAILY_FIELDS = {"Steps": ("totalSteps", 1, 0.5), "Distance": ("totalDistanceMete
 
 
 def status_get(path, bearer):
-    """GET returning (status, parsed JSON or None). Never raises on a status."""
+    """GET returning (status, parsed JSON or None). Stop on expired tokens, throttling or server errors."""
     connection = http.client.HTTPSConnection(
         HOST, timeout=30, context=ssl.create_default_context())
     try:
         connection.request("GET", path, headers={"Authorization": bearer})
         response = connection.getresponse()
+        if response.status in (401, 429) or response.status >= 500:
+            raise ValueError
         data = response.read(2 * 1024 * 1024 + 1)
         if response.status != 200 or len(data) > 2 * 1024 * 1024 or not data.strip():
             return response.status, None
@@ -614,14 +631,18 @@ def status_get(path, bearer):
         connection.close()
 
 
+# Each sandbox has a separate 600 s deadline. Five days require at most
+# 15 GETs with 30 s socket timeouts. Exchange the key only once per check.
+DAILY_CHUNK = 5
+
+
 def fetch_daily(request_text):
     """Garmin's totals for the given days, reduced to the compared numbers."""
     options = json.loads(request_text)
     days = [date.fromisoformat(d).isoformat() for d in options["days"]]
-    if not 0 < len(days) <= 400:
+    if not 0 < len(days) <= DAILY_CHUNK or len(set(days)) != len(days):
         raise ValueError
-    raw = request("POST", TOKEN, "ApiKey " + credential(options["key"]))
-    bearer = "Bearer " + credential(raw.decode("ascii").strip())
+    bearer = "Bearer " + credential(options["token"])
     result = {}
     for day in days:
         entry = {}
@@ -660,31 +681,18 @@ def shape(value):
 
 def batch_days(root):
     """The days in a daily batch, read offline. Returned to the parent, never printed."""
-    import csv as csv_
-    days = []
-    for path in sorted((root / "ready-to-import").glob("*.csv")):
-        lines = path.read_text(encoding="utf-8").split("\n")
-        for cells in csv_.reader(lines[2:]):
-            if cells:
-                days.append(date.fromisoformat(cells[0]).isoformat())
-    return days
+    from .daily import verified_rows
+    return list(verified_rows(root))
 
 
 def compare_daily(root, garmin):
-    """Compare each CSV value with Garmin's. Return counts and endpoint statuses."""
-    import csv as csv_
+    """Compare only verified CSV values. Recheck after the network requests."""
+    from .daily import verified_rows
     statuses = {}
-    fields = {column: {"same": 0, "differs": 0, "missing in Garmin": 0, "empty in file": 0,
+    fields = {column: {"same": 0, "differs": 0, "missing in Garmin": 0,
                        "largest difference": 0, "Garmin/file ratio": None}
               for column in DAILY_FIELDS}
-    source = {}
-    for path in sorted((root / "ready-to-import").glob("*.csv")):
-        lines = path.read_text(encoding="utf-8").split("\n")
-        rows = list(csv_.reader(lines[1:]))
-        header = rows[0]
-        for cells in rows[1:]:
-            if cells:
-                source[cells[0]] = dict(zip(header, cells))
+    source = verified_rows(root)
     if set(source) != set(garmin):
         raise ValueError
     shapes = {}
@@ -708,9 +716,6 @@ def compare_daily(root, garmin):
         for column, (key, scale, tolerance) in DAILY_FIELDS.items():
             state = fields[column]
             text = source[day][column]
-            if text == "":
-                state["empty in file"] += 1
-                continue
             want = float(text) * scale
             value = found.get(key)
             if not isinstance(value, (int, float)):
@@ -727,6 +732,10 @@ def compare_daily(root, garmin):
 
 def daily_worker(mode):
     try:
+        if mode == "daily-auth":
+            raw = request("POST", TOKEN, "ApiKey " + credential(sys.stdin.read()))
+            print(credential(raw.decode("ascii").strip()))
+            return 0
         if mode == "daily":
             print(json.dumps(fetch_daily(sys.stdin.read())))
             return 0
@@ -772,14 +781,38 @@ def check_daily(args):
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
         key = getpass.getpass("Garmin Personal API key (hidden): ")
-    download = privacy.launch(privacy.PACKAGE, json.dumps({"key": key, "days": days}).encode(),
-                              personal="daily")
-    del key
-    if download.returncode or download.stderr:
+    try:
+        # Keep the bearer token in private pipes and memory. Never pass it to
+        # either offline worker or include it in the comparison result.
+        auth = privacy.launch(privacy.PACKAGE, key.encode(), personal="daily-auth")
+        del key
+        if auth.returncode or auth.stderr:
+            return 5
+        daily = download_days(days, credential(auth.stdout.decode("ascii").strip()))
+        del auth
+    except (ValueError, KeyError, TypeError):
         return 5
-    options = {"batch": str(root), "daily": json.loads(download.stdout)}
+    options = {"batch": str(root), "daily": daily}
     result = privacy.launch(root, json.dumps(options).encode(), personal="daily-compare")
     if result.stderr or result.returncode not in (0, 1, 3, 4, 5):
         return 5
     print(result.stdout.decode(), end="")
     return result.returncode
+
+
+def download_days(days, token):
+    """Accumulate complete chunks or fail without reporting partial matches."""
+    if not days or len(set(days)) != len(days):
+        raise ValueError
+    results = {}
+    for first in range(0, len(days), DAILY_CHUNK):
+        chunk = days[first:first + DAILY_CHUNK]
+        body = json.dumps({"token": token, "days": chunk}).encode()
+        response = privacy.launch(privacy.PACKAGE, body, personal="daily")
+        if response.returncode or response.stderr:
+            raise ValueError
+        values = json.loads(response.stdout)
+        if not isinstance(values, dict) or set(values) != set(chunk):
+            raise ValueError
+        results.update(values)
+    return results

@@ -122,7 +122,7 @@ def batch_path(value, source):
 
 
 # Garmin workers that may reach the network. They get no access to user files.
-NETWORK = ("download", "probe", "weights", "activities", "daily")
+NETWORK = ("download", "probe", "weights", "activities", "daily-auth", "daily")
 
 
 def launch(root, request, output=None, *, personal=None):

@@ -1,13 +1,14 @@
 """Synthetic daily totals only. Values and days are invented."""
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from fixtures import write
-from garmin_migration import privacy
+from garmin_migration import cli, daily, personal, privacy
 from garmin_migration.daily import collect, encode, test_days
 from test_privacy import invoke
 
@@ -124,7 +125,7 @@ class PrepareTests(unittest.TestCase):
     def test_test_file(self):
         code, out, err = invoke(self.prepare + ["--test-days", "3"])
         self.assertEqual((code, err), (0, ""))
-        self.assertIn('"days": 3', out)
+        self.assertEqual(out, "OK\n")
         ready = self.batch / "ready-to-import"
         self.assertEqual([p.name for p in ready.iterdir()], ["daily-test.csv"])
         lines = (ready / "daily-test.csv").read_text().split("\n")
@@ -132,6 +133,111 @@ class PrepareTests(unittest.TestCase):
                          ['"2020-03-02",', '"2020-03-03",', '"2020-03-04",'])
         report = json.loads((self.batch / "report.json").read_bytes())
         self.assertEqual((report["exported_days"], report["comparison_problems"]), (3, {}))
+
+    def verify(self):
+        return invoke(["--verify-import", "--batch", str(self.batch),
+                       "--confirm-private-storage"])[0]
+
+    def test_utf16_and_status_only(self):
+        for path in self.source.glob("*.csv"):
+            write(path, path.read_text(), "utf-16")
+        self.assertEqual(invoke(self.prepare + ["--agent-safe"]), (0, "OK\n", ""))
+        self.assertEqual(self.verify(), 0)
+
+    def test_no_eligible_days(self):
+        self.assertEqual(invoke(self.prepare[:-1] + ["2019-01-01"]), (1, "REVIEW\n", ""))
+        self.assertFalse((self.batch / "ready-to-import").exists())
+        self.assertEqual(json.loads((self.batch / "report.json").read_bytes())["exported_days"], 0)
+
+    def test_calorie_components(self):
+        write(self.source / "calories.csv", calories(
+            (DAYS[0], -100, 2100), (DAYS[1], 2100, -100), (DAYS[2], 1800, 0)))
+        self.assertEqual(invoke(self.prepare), (1, "REVIEW\n", ""))
+        self.assertEqual(personal.batch_days(self.batch), [DAYS[2].isoformat()])
+
+    def test_reject_partial_or_changed_batches_before_auth(self):
+        self.assertEqual(invoke(self.prepare + ["--days-per-file", "2"])[0], 0)
+        self.assertEqual(self.verify(), 0)
+        ready = self.batch / "ready-to-import"
+        path = ready / "daily-001.csv"
+        original = path.read_bytes()
+        path.write_bytes(original.replace(b"8001", b"8002"))
+        self.assertEqual(self.verify(), 5)
+        with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+                patch.object(personal.getpass, "getpass") as prompt:
+            args = cli.arguments(["--check-garmin-daily", "--batch", str(self.batch),
+                                  "--confirm-private-storage"])
+            self.assertEqual(cli.run(args), 5)
+            prompt.assert_not_called()
+        path.write_bytes(original)
+        extra = write(ready / "extra.csv", "test")
+        self.assertEqual(self.verify(), 5)
+        extra.unlink()
+        path.unlink()
+        self.assertEqual(self.verify(), 5)
+
+    def test_split_pilot_and_interactive_counts(self):
+        args = self.prepare + ["--test-days", "3", "--days-per-file", "2", "--local-report"]
+        with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+                patch("builtins.print") as output:
+            self.assertEqual(cli.run(cli.arguments(args)), 0)
+            self.assertIn('"days": 3', output.call_args.args[0])
+        self.assertEqual(self.verify(), 0)
+        self.assertEqual(len(personal.batch_days(self.batch)), 3)
+
+    def test_daily_check_with_mocked_network(self):
+        self.assertEqual(invoke(self.prepare)[0], 0)
+        args = cli.arguments(["--check-garmin-daily", "--batch", str(self.batch),
+                              "--confirm-private-storage"])
+        launch = privacy.launch
+        calls = []
+
+        def fake_network(root, body, *, personal):
+            calls.append(personal)
+            if personal == "daily-auth":
+                self.assertEqual(root, privacy.PACKAGE)
+                self.assertEqual(body, b"dummy-key")
+                return subprocess.CompletedProcess([], 0, b"dummy-token", b"")
+            if personal == "daily":
+                self.assertEqual(root, privacy.PACKAGE)
+                self.assertEqual(json.loads(body)["token"], "dummy-token")
+                with patch("garmin_migration.personal.status_get", return_value=(404, None)):
+                    result = fetch_daily(body)
+                return subprocess.CompletedProcess([], 0, json.dumps(result).encode(), b"")
+            self.assertNotIn(b"dummy-", body)
+            return launch(root, body, personal=personal)
+
+        fetch_daily = personal.fetch_daily
+        with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+                patch.object(personal.getpass, "getpass", return_value="dummy-key"), \
+                patch.object(privacy, "launch", side_effect=fake_network), patch("builtins.print") as output:
+            self.assertEqual(cli.run(args), 1)
+            self.assertNotIn("dummy-", str(output.call_args))
+        self.assertEqual(calls, ["daily-days", "daily-auth", "daily", "daily-compare"])
+
+    def test_multi_year_chunks_and_partial_failure(self):
+        start = date(2017, 1, 1)
+        days = [start + timedelta(days=n) for n in range(801)]
+        tables(self.source, days=days)
+        self.assertEqual(invoke(self.prepare)[0], 0)
+        self.assertEqual(self.verify(), 0)
+        dates = personal.batch_days(self.batch)
+        self.assertEqual(dates, [d.isoformat() for d in days])
+
+        def reply(root, body, *, personal):
+            self.assertEqual(root, privacy.PACKAGE)
+            self.assertEqual(personal, "daily")
+            options = json.loads(body)
+            self.assertEqual(set(options), {"token", "days"})
+            self.assertLessEqual(len(options["days"]), 5)
+            data = {day: {} for day in options["days"]}
+            return subprocess.CompletedProcess([], 0, json.dumps(data).encode(), b"")
+
+        with patch.object(privacy, "launch", side_effect=reply):
+            self.assertEqual(list(personal.download_days(dates, "dummy")), dates)
+        bad = subprocess.CompletedProcess([], 0, b"{}", b"")
+        with patch.object(privacy, "launch", return_value=bad), self.assertRaises(ValueError):
+            personal.download_days(dates, "dummy")
 
     def test_all_days(self):
         self.assertEqual(invoke(self.prepare)[0], 0)
@@ -170,6 +276,24 @@ class GarminDailyTests(unittest.TestCase):
         (self.root / "ready-to-import/daily-test.csv").write_bytes(
             encode({DAYS[0]: values, DAYS[1]: {"steps": 12, "distance": 9.0, "floors": 0,
                                                "calories": 1500, "active": 0}}))
+
+        from garmin_migration.batch import canonical, digest
+        path = self.root / "ready-to-import/daily-test.csv"
+        entry = dict(file=path.name, days=2, sha256=digest(path.read_bytes()))
+        (self.root / "manifest.json").write_bytes(canonical(
+            dict(version=1, kind="daily", files=[entry])))
+
+    def test_duplicate_day_and_row_count(self):
+        from garmin_migration.batch import canonical, digest
+        path = self.root / "ready-to-import/daily-test.csv"
+        for count, data in [(1, path.read_bytes()),
+                            (2, path.read_bytes().replace(b"03-02", b"03-01"))]:
+            path.write_bytes(data)
+            entry = dict(file=path.name, days=count, sha256=digest(data))
+            (self.root / "manifest.json").write_bytes(canonical(
+                dict(version=1, kind="daily", files=[entry])))
+            with self.assertRaises(ValueError):
+                daily.verified_rows(self.root)
 
     def garmin(self, first, second=None):
         return {"2020-03-01": {"summary status": 200, "steps status": 200, "floors status": 404,
