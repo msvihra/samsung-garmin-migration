@@ -1,0 +1,48 @@
+# Python and tooling
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.direnv/
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Secrets and local settings
+.env
+.env.*
+.claude/settings.local.json
+
+# Personal progress log, kept local
+docs/status.md
+
+# Health data and anything derived from it. Never commit exports, batches,
+# reports or screenshots. Tests build synthetic files at run time.
+data/
+source/
+staging/
+validated/
+reports/
+manifests/
+backups/
+*.zip
+*.tar
+*.gz
+*.7z
+*.csv
+*.tsv
+*.json
+*.xml
+*.fit
+*.gpx
+*.tcx
+*.sqlite*
+*.log
+*.png
+*.jpg
+*.jpeg
+*.heic
+*.pdf

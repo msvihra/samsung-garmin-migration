@@ -1,0 +1,17 @@
+[project]
+name = "samsung-garmin-migration"
+version = "0.1.0"
+description = "Offline migration of Samsung Health workouts, weight and daily totals to Garmin Connect"
+license = "MIT"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/msvihra/samsung-garmin-migration"
+
+[project.scripts]
+garmin-migration = "garmin_migration.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
