@@ -37,8 +37,10 @@ reading of the raw tables.
 
 ## File format
 
+The first line contains only `Activities`. The header and data follow on separate lines.
+This example uses invented totals.
+
 ```text
-Activities
 "Date","Calories Burned","Steps","Distance","Floors","Minutes Sedentary","Minutes Lightly Active","Minutes Fairly Active","Minutes Very Active","Activity Calories"
 "2020-03-01","2101","8001","6.12","8","0","0","0","0","400"
 ```
